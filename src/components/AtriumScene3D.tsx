@@ -63,6 +63,14 @@ import { createWarmInteriorEnvironment } from '../utils/childhoodBedroomMaterial
 import { bedroomSfx } from '../utils/bedroomSfx';
 import { getRoomVisualThemeProfile } from '../utils/roomThemes';
 import {
+  MEMORY_ISLAND_PROJECT_URL,
+  MemoryIslandAscentPlan,
+  MemoryIslandTransitPhase,
+  computeMemoryIslandAscentPlan,
+  evaluateMemoryIslandAscentFrame,
+  redirectToMemoryIsland,
+} from '../utils/memoryIslandElevator';
+import {
   computeRoomMemoryVisualData,
   detectRoomCategoryFromInput,
   instantiateStarterMemoriesForRoom,
@@ -481,6 +489,8 @@ function drawLiftIndicatorCanvas(
   totalFloors: number,
   isMoving: boolean,
   directionSign: number,
+  customHeadline?: string,
+  customSubtitle?: string,
 ) {
   const ctx = canvas.getContext('2d')!;
   ctx.fillStyle = '#1E1610';
@@ -496,18 +506,18 @@ function drawLiftIndicatorCanvas(
   ctx.fillText('MUSEUM ELEVATOR', canvas.width / 2, 42);
 
   const arrow = isMoving ? (directionSign >= 0 ? '▲ ' : '▼ ') : '';
+  const primaryText =
+    customHeadline || `${arrow}FL ${displayedFloorNumber + 1} / ${totalFloors}`;
+  const primaryFontSize = primaryText.length > 12 ? 38 : 56;
   ctx.fillStyle = '#FDE68A';
-  ctx.font = '700 56px "JetBrains Mono", monospace';
-  ctx.fillText(
-    `${arrow}FL ${displayedFloorNumber + 1} / ${totalFloors}`,
-    canvas.width / 2,
-    108,
-  );
+  ctx.font = `700 ${primaryFontSize}px "JetBrains Mono", monospace`;
+  ctx.fillText(primaryText, canvas.width / 2, 106);
 
   ctx.fillStyle = '#E9D4B1';
   ctx.font = '500 18px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(
-    isMoving ? 'CABIN IN TRANSIT' : 'PRESS [E] TO ENTER LIFT',
+    customSubtitle ||
+      (isMoving ? 'CABIN IN TRANSIT' : 'PRESS [E] TO ENTER LIFT'),
     canvas.width / 2,
     146,
   );
@@ -1566,6 +1576,24 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
   >(null);
   const [isInsideCabin, setIsInsideCabin] = useState(false);
   const isInsideCabinRef = useRef(false);
+  const [memoryIslandPhase, setMemoryIslandPhase] =
+    useState<MemoryIslandTransitPhase>('idle');
+  const [memoryIslandHud, setMemoryIslandHud] = useState<{
+    badge: string;
+    headline: string;
+    subtitle: string;
+  }>({
+    badge: 'ISL',
+    headline: 'Memory Island',
+    subtitle: 'Ascend beyond the atrium',
+  });
+  const [memoryIslandFadeOpacity, setMemoryIslandFadeOpacity] = useState(0);
+  const memoryIslandPhaseRef = useRef<MemoryIslandTransitPhase>('idle');
+  const memoryIslandRedirectTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const memoryIslandRedirectTriggeredRef = useRef(false);
+  const lastMemoryIslandFadeStepRef = useRef(0);
 
   const [proximityTarget, setProximityTarget] =
     useState<ProximityTarget | null>(null);
@@ -1669,6 +1697,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
     ((targetFloorNum: number) => void) | null
   >(null);
   const exitLiftImmediatelyRef = useRef<(() => void) | null>(null);
+  const startMemoryIslandDepartureRef = useRef<(() => void) | null>(null);
 
   const cachedFloorCollidersRef = useRef<{
     floorNum: number;
@@ -3223,6 +3252,74 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
     const cabinLight = new THREE.PointLight(0xffe0a3, 2.0, 7.0, 1.4);
     cabinLight.position.set(0, 3.95, 0);
     liftCabinGroup.add(cabinLight);
+
+    // 3D Interior "Enter Memory Island" Illuminated Console mounted on the cabin's East wall
+    // Kept hidden/inactive until the visitor enters the elevator cabin
+    const cabinMemoryIslandConsoleGroup = new THREE.Group();
+    cabinMemoryIslandConsoleGroup.position.set(1.5, 1.58, 0.45);
+    cabinMemoryIslandConsoleGroup.rotation.y = -Math.PI / 2;
+    cabinMemoryIslandConsoleGroup.visible = false;
+    liftCabinGroup.add(cabinMemoryIslandConsoleGroup);
+
+    const miConsoleHousing = new THREE.Mesh(
+      trackStatic(new THREE.BoxGeometry(0.86, 0.42, 0.06)),
+      matWalnut,
+    );
+    cabinMemoryIslandConsoleGroup.add(miConsoleHousing);
+
+    const miConsoleBrassTrim = new THREE.Mesh(
+      trackStatic(new THREE.BoxGeometry(0.9, 0.46, 0.03)),
+      matBrushedGold,
+    );
+    miConsoleBrassTrim.position.set(0, 0, -0.012);
+    cabinMemoryIslandConsoleGroup.add(miConsoleBrassTrim);
+
+    const miButtonCanvas = document.createElement('canvas');
+    miButtonCanvas.width = 512;
+    miButtonCanvas.height = 224;
+    const miBtnCtx = miButtonCanvas.getContext('2d')!;
+    const miGrad = miBtnCtx.createLinearGradient(0, 0, 512, 224);
+    miGrad.addColorStop(0, '#D8B173');
+    miGrad.addColorStop(0.5, '#C9A66B');
+    miGrad.addColorStop(1, '#AE8447');
+    miBtnCtx.fillStyle = miGrad;
+    miBtnCtx.fillRect(0, 0, 512, 224);
+    miBtnCtx.strokeStyle = '#FFF3D6';
+    miBtnCtx.lineWidth = 8;
+    miBtnCtx.strokeRect(10, 10, 492, 204);
+    miBtnCtx.fillStyle = '#1E1610';
+    miBtnCtx.font = '700 22px "JetBrains Mono", monospace';
+    miBtnCtx.textAlign = 'center';
+    miBtnCtx.fillText('▲ ELEVATOR DESTINATION', 256, 62);
+    miBtnCtx.font = '700 40px "Cormorant Garamond", Georgia, serif';
+    miBtnCtx.fillText('Enter Memory Island', 256, 128);
+    miBtnCtx.font = '600 19px "Plus Jakarta Sans", sans-serif';
+    miBtnCtx.fillStyle = '#2F2117';
+    miBtnCtx.fillText('CLICK OR TAP TO ASCEND', 256, 178);
+
+    const miButtonTex = trackStatic(new THREE.CanvasTexture(miButtonCanvas));
+    miButtonTex.colorSpace = THREE.SRGBColorSpace;
+    miButtonTex.anisotropy = maxAnisotropy;
+    const cabinMemoryIslandButtonMat = trackStatic(
+      new THREE.MeshStandardMaterial({
+        map: miButtonTex,
+        emissive: 0xd6a15d,
+        emissiveIntensity: 0.32,
+        roughness: 0.3,
+        metalness: 0.18,
+      }),
+    );
+    const cabinMemoryIslandButtonMesh = new THREE.Mesh(
+      trackStatic(new THREE.PlaneGeometry(0.76, 0.34)),
+      cabinMemoryIslandButtonMat,
+    );
+    cabinMemoryIslandButtonMesh.position.set(0, 0, 0.036);
+    cabinMemoryIslandButtonMesh.userData = {
+      kind: 'cabin_memory_island_button',
+      title: 'Enter Memory Island',
+      subtitle: 'Click to close doors and ascend to Memory Island',
+    };
+    cabinMemoryIslandConsoleGroup.add(cabinMemoryIslandButtonMesh);
 
     // 7. Dynamic Multi-Floor Architecture
     const dynamicWorldGroup = new THREE.Group();
@@ -5827,6 +5924,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         | 'travel_closing'
         | 'traveling';
       phase: LiftSequencePhase;
+      destinationMode: 'floor' | 'memory_island';
       cabinY: number;
       doorOpenAmount: number; // 0 = closed, 1 = open
       activeFloorNum: number;
@@ -5836,9 +5934,15 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       travelDuration: number;
       travelStartY: number;
       travelTargetY: number;
+      memoryIslandPlan: MemoryIslandAscentPlan | null;
+      memoryIslandLastIndicatorKey: string;
+      memoryIslandCamOffsetY: number;
+      memoryIslandCamPullbackZ: number;
+      memoryIslandCamLookOffsetY: number;
     } = {
       doorPhase: 'closed',
       phase: 'idle',
+      destinationMode: 'floor',
       cabinY: initialFloorY,
       doorOpenAmount: 0,
       activeFloorNum: startCharState.floorNumber,
@@ -5848,6 +5952,11 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       travelDuration: 1.6,
       travelStartY: initialFloorY,
       travelTargetY: initialFloorY,
+      memoryIslandPlan: null,
+      memoryIslandLastIndicatorKey: '',
+      memoryIslandCamOffsetY: 0,
+      memoryIslandCamPullbackZ: 0,
+      memoryIslandCamLookOffsetY: 0.12,
     };
 
     const syncLiftReactState = () => {
@@ -5860,6 +5969,8 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       displayedFloor: number,
       isMoving: boolean,
       directionSign: number,
+      customHeadline?: string,
+      customSubtitle?: string,
     ) => {
       const safeTotalFloors = Math.max(1, floorsRef.current.length);
       const safeDisplayed = sanitizeFloorIndex(
@@ -5873,6 +5984,8 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         safeTotalFloors,
         isMoving,
         directionSign,
+        customHeadline,
+        customSubtitle,
       );
       cabinInteriorIndTex.needsUpdate = true;
 
@@ -5883,6 +5996,8 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           safeTotalFloors,
           isMoving,
           directionSign,
+          customHeadline,
+          customSubtitle,
         );
         rec.indicatorTex.needsUpdate = true;
       });
@@ -6311,6 +6426,12 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
 
     // Automatic or manual request to open elevator doors smoothly
     openLiftDoorsAndBoardRef.current = (autoTargetFloor?: number) => {
+      if (
+        liftState.destinationMode === 'memory_island' ||
+        memoryIslandPhaseRef.current !== 'idle'
+      ) {
+        return;
+      }
       const totalFloors = Math.max(1, floorsRef.current.length);
       const charFloor = sanitizeFloorIndex(
         Math.round(explorerGroup.position.y / FLOOR_HEIGHT),
@@ -6328,6 +6449,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         return;
       }
 
+      liftState.destinationMode = 'floor';
       liftState.activeFloorNum = charFloor;
       liftState.targetFloorNum = charFloor;
       liftState.cabinY = charFloor * FLOOR_HEIGHT;
@@ -6336,11 +6458,48 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       liftState.phase = 'doors_opening';
       liftState.phaseTimer = 0;
       setSelectedLiftFloorOption(null);
+
+      // Smoothly board the visitor inside the elevator cabin when explicitly clicking or pressing [E] to enter lift
+      if (
+        !isCharacterInElevatorCabin(
+          explorerGroup.position.x,
+          explorerGroup.position.z,
+        )
+      ) {
+        cancelActiveCameraTransition();
+        clickToMoveTargetRef.current = null;
+        walkthroughWaypointsRef.current = [];
+        walkthroughLookTargetRef.current = null;
+        velX = 0;
+        velZ = 0;
+        explorerGroup.position.set(0, liftState.cabinY, -9.85);
+        explorerGroup.rotation.set(0, 0, 0);
+        viewYawRef.current = 0;
+        authoritativeYaw = 0;
+        viewPitchRef.current = 0.06;
+        authoritativePitch = 0.06;
+        liftState.doorOpenAmount = Math.max(liftState.doorOpenAmount, 0.85);
+      }
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      isMouseCapturedRef.current = false;
+      setIsMouseCaptured(false);
+      setIsPointerLocked(false);
+      isInsideCabinRef.current = true;
+      setIsInsideCabin(true);
+      cabinMemoryIslandConsoleGroup.visible = true;
       syncLiftReactState();
     };
 
     // User selects a destination floor inside the cabin or triggers external floor navigation
     startLiftTravelToFloorRef.current = (destFloorNum: number) => {
+      if (
+        liftState.destinationMode === 'memory_island' ||
+        memoryIslandPhaseRef.current !== 'idle'
+      ) {
+        return;
+      }
       const totalFloors = Math.max(1, floorsRef.current.length);
       const clampedDest = sanitizeFloorIndex(destFloorNum, totalFloors, 0);
       const currentCabinFloor = sanitizeFloorIndex(
@@ -6353,6 +6512,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
 
       if (clampedDest === currentCabinFloor) {
         // Already on this floor -> ensure doors are open and passenger can step out freely
+        liftState.destinationMode = 'floor';
         liftState.targetFloorNum = currentCabinFloor;
         liftState.doorPhase = 'opening';
         liftState.phase = 'doors_opening';
@@ -6386,6 +6546,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         smoothedCamDist = cameraDistanceRef.current;
       }
 
+      liftState.destinationMode = 'floor';
       liftState.targetFloorNum = clampedDest;
       liftState.travelStartY = liftState.cabinY;
       liftState.travelTargetY = clampedDest * FLOOR_HEIGHT;
@@ -6401,11 +6562,111 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       syncLiftReactState();
     };
 
-    // Safe door open request
+    // Dedicated departure sequence: Elevator -> Memory Island
+    startMemoryIslandDepartureRef.current = () => {
+      if (
+        !isInsideCabinRef.current ||
+        memoryIslandPhaseRef.current !== 'idle' ||
+        memoryIslandRedirectTriggeredRef.current ||
+        liftState.destinationMode === 'memory_island' ||
+        liftState.doorPhase === 'travel_closing' ||
+        liftState.doorPhase === 'traveling'
+      ) {
+        return;
+      }
+
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      isMouseCapturedRef.current = false;
+      setIsMouseCaptured(false);
+      setIsPointerLocked(false);
+
+      cancelActiveCameraTransition();
+      clickToMoveTargetRef.current = null;
+      walkthroughWaypointsRef.current = [];
+      walkthroughLookTargetRef.current = null;
+      pressedKeysRef.current.clear();
+      touchInputRef.current = {
+        forward: false,
+        backward: false,
+        left: false,
+        right: false,
+      };
+      velX = 0;
+      velZ = 0;
+
+      // Keep passenger centered and facing the cabin doors & rising indicator
+      explorerGroup.position.set(0, liftState.cabinY, -9.95);
+      explorerGroup.rotation.set(0, 0, 0);
+      viewYawRef.current = 0;
+      authoritativeYaw = 0;
+      viewPitchRef.current = 0.08;
+      authoritativePitch = 0.08;
+
+      liftState.destinationMode = 'memory_island';
+      liftState.memoryIslandPlan = null;
+      liftState.memoryIslandLastIndicatorKey = '';
+      liftState.memoryIslandCamOffsetY = 0;
+      liftState.memoryIslandCamPullbackZ = 0;
+      liftState.memoryIslandCamLookOffsetY = 0.12;
+      liftState.doorPhase = 'travel_closing';
+      liftState.phase = 'traveling';
+      liftState.phaseTimer = 0;
+
+      memoryIslandPhaseRef.current = 'closing_doors';
+      lastMemoryIslandFadeStepRef.current = 0;
+      setMemoryIslandPhase('closing_doors');
+      setMemoryIslandFadeOpacity(0);
+      setSelectedLiftFloorOption(null);
+      setMemoryIslandHud({
+        badge: `F${liftState.activeFloorNum + 1}`,
+        headline: 'Closing Doors...',
+        subtitle: 'Preparing ascent to Memory Island',
+      });
+      refreshAllLiftIndicators(
+        liftState.activeFloorNum,
+        true,
+        1,
+        'MEMORY ISLAND',
+        'DOORS CLOSING...',
+      );
+      syncLiftReactState();
+      resumeRenderLoopRef.current?.();
+    };
+
+    // Safe door open & step-out request (resets Memory Island interaction if exiting before clicking)
     exitLiftImmediatelyRef.current = () => {
+      if (
+        liftState.destinationMode === 'memory_island' ||
+        memoryIslandPhaseRef.current !== 'idle'
+      ) {
+        return;
+      }
       liftState.doorPhase = 'opening';
       liftState.phase = 'doors_opening';
+      liftState.doorOpenAmount = Math.max(liftState.doorOpenAmount, 0.9);
       liftState.phaseTimer = 0;
+      if (
+        isCharacterInElevatorCabin(
+          explorerGroup.position.x,
+          explorerGroup.position.z,
+        )
+      ) {
+        velX = 0;
+        velZ = 0;
+        explorerGroup.position.set(0, liftState.cabinY, -7.15);
+        explorerGroup.rotation.set(0, 0, 0);
+        viewYawRef.current = 0;
+        authoritativeYaw = 0;
+      }
+      isInsideCabinRef.current = false;
+      setIsInsideCabin(false);
+      cabinMemoryIslandConsoleGroup.visible = false;
+      memoryIslandPhaseRef.current = 'idle';
+      lastMemoryIslandFadeStepRef.current = 0;
+      setMemoryIslandPhase('idle');
+      setMemoryIslandFadeOpacity(0);
       syncLiftReactState();
     };
 
@@ -6434,7 +6695,10 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           exitBedroomInteractionRef.current?.();
           return;
         }
-        if (liftState.doorPhase === 'travel_closing') {
+        if (
+          liftState.doorPhase === 'travel_closing' &&
+          liftState.destinationMode !== 'memory_island'
+        ) {
           exitLiftImmediatelyRef.current?.();
         }
         return;
@@ -6485,9 +6749,11 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
 
       // Allow keyboard number selection (1..9) when inside the elevator cabin
       if (
-        isInsideCabinRef.current ||
-        liftState.doorPhase === 'open' ||
-        liftState.phase === 'awaiting_selection'
+        liftState.destinationMode !== 'memory_island' &&
+        memoryIslandPhaseRef.current === 'idle' &&
+        (isInsideCabinRef.current ||
+          liftState.doorPhase === 'open' ||
+          liftState.phase === 'awaiting_selection')
       ) {
         const num = parseInt(e.key, 10);
         if (
@@ -6787,6 +7053,32 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         0,
       );
       const floorHitboxes = atriumHitboxesByFloor.get(activeHoverFloor) || [];
+
+      // Inside elevator cabin: allow hovering the 3D illuminated "Enter Memory Island" wall console
+      if (
+        isInsideCabinRef.current &&
+        memoryIslandPhaseRef.current === 'idle' &&
+        liftState.doorPhase !== 'traveling' &&
+        liftState.doorPhase !== 'travel_closing' &&
+        cabinMemoryIslandConsoleGroup.visible
+      ) {
+        const miHits = raycaster.intersectObject(
+          cabinMemoryIslandButtonMesh,
+          false,
+        );
+        if (miHits.length > 0 && miHits[0].distance <= 4.5) {
+          cabinMemoryIslandButtonMat.emissiveIntensity = 0.68;
+          renderer.domElement.style.cursor = 'pointer';
+          setHoverIfChanged({
+            title: 'Enter Memory Island',
+            subtitle: 'Click to close doors and ascend to Memory Island',
+            x: tooltipX,
+            y: tooltipY,
+          });
+          return { hitInteractive: true, overFeatureWallBoard: false };
+        }
+        cabinMemoryIslandButtonMat.emissiveIntensity = 0.32;
+      }
 
       const hits = raycaster.intersectObjects(floorHitboxes, false);
       const boardHits = raycaster.intersectObjects(
@@ -7178,6 +7470,25 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         const floorHitboxes =
           atriumHitboxesByFloor.get(activeClickFloor) || [];
 
+        // Inside elevator cabin: clicking the 3D "Enter Memory Island" button console launches departure
+        if (
+          isInsideCabinRef.current &&
+          memoryIslandPhaseRef.current === 'idle' &&
+          liftState.doorPhase !== 'traveling' &&
+          liftState.doorPhase !== 'travel_closing' &&
+          cabinMemoryIslandConsoleGroup.visible
+        ) {
+          const miClickHits = raycaster.intersectObject(
+            cabinMemoryIslandButtonMesh,
+            false,
+          );
+          if (miClickHits.length > 0 && miClickHits[0].distance <= 4.5) {
+            releaseScenePointerLock();
+            startMemoryIslandDepartureRef.current?.();
+            return;
+          }
+        }
+
         const hits = raycaster.intersectObjects(floorHitboxes, false);
         if (hits.length > 0) {
           const hitData = hits[0].object.userData;
@@ -7231,8 +7542,11 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       }
 
       // Clicking the 3D scene on desktop re-enables mouse capture and requests pointer lock
+      // (skip while inside elevator cabin or during departure so cabin controls stay freely clickable)
       if (
         hasEnteredRef.current &&
+        !isInsideCabinRef.current &&
+        memoryIslandPhaseRef.current === 'idle' &&
         e.button === 0 &&
         e.pointerType !== 'touch'
       ) {
@@ -7739,12 +8053,26 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         // Authoritative elevator proximity zone checks
         const isNearElevatorEntrance = isCharacterInElevatorApproachZone(charX, charZ);
         const isCrossingElevatorDoorway = isCharacterInElevatorDoorway(charX, charZ);
-        const isInsideElevatorCabin = isCharacterInElevatorCabin(charX, charZ);
+        const isInsideElevatorCabin =
+          liftState.destinationMode === 'memory_island'
+            ? true
+            : isCharacterInElevatorCabin(charX, charZ);
 
-        // Update React state for cabin floor panel
+        // Update React state for cabin floor panel, release pointer lock on entry,
+        // and hide/reset Memory Island interaction cleanly on exit before clicking
+        cabinMemoryIslandConsoleGroup.visible =
+          isInsideElevatorCabin || liftState.destinationMode === 'memory_island';
         if (isInsideCabinRef.current !== isInsideElevatorCabin) {
           isInsideCabinRef.current = isInsideElevatorCabin;
           setIsInsideCabin(isInsideElevatorCabin);
+          if (isInsideElevatorCabin) {
+            releaseScenePointerLock();
+          } else if (liftState.destinationMode !== 'memory_island') {
+            memoryIslandPhaseRef.current = 'idle';
+            lastMemoryIslandFadeStepRef.current = 0;
+            setMemoryIslandPhase('idle');
+            setMemoryIslandFadeOpacity(0);
+          }
         }
 
         const isElevatorProximityActive =
@@ -7758,11 +8086,68 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           Math.abs(liftState.cabinY - activeFloorNum * FLOOR_HEIGHT) < 0.25;
 
         if (liftState.doorPhase === 'travel_closing') {
-          // Passenger selected a destination floor; doors are smoothly closing before travel
+          // Passenger selected a destination floor or Memory Island; doors close smoothly before travel
           liftState.phaseTimer += delta;
 
-          // Safety anti-pinch: if passenger steps into doorway threshold, reopen immediately
-          if (isCrossingElevatorDoorway) {
+          if (liftState.destinationMode === 'memory_island') {
+            // Keep passenger safely centered inside cabin with zero anti-pinch interruption
+            const centerAlpha = reducedMotion ? 1 : 1 - Math.exp(-10 * delta);
+            explorerGroup.position.x = THREE.MathUtils.lerp(
+              explorerGroup.position.x,
+              0,
+              centerAlpha,
+            );
+            explorerGroup.position.z = THREE.MathUtils.lerp(
+              explorerGroup.position.z,
+              -9.95,
+              centerAlpha,
+            );
+            explorerGroup.position.y = liftState.cabinY;
+            velX = 0;
+            velZ = 0;
+
+            liftState.doorOpenAmount = Math.max(
+              0,
+              liftState.doorOpenAmount - delta * (reducedMotion ? 5.0 : 2.15),
+            );
+            if (liftState.doorOpenAmount <= 0) {
+              const ascentPlan = computeMemoryIslandAscentPlan({
+                startY: liftState.cabinY,
+                startFloorNum: liftState.activeFloorNum,
+                totalFloors,
+                floorHeight: FLOOR_HEIGHT,
+                reducedMotion,
+              });
+              liftState.doorOpenAmount = 0;
+              liftState.doorPhase = 'traveling';
+              liftState.phase = 'traveling';
+              liftState.phaseTimer = 0;
+              liftState.travelStartY = ascentPlan.startY;
+              liftState.travelTargetY = ascentPlan.targetY;
+              liftState.travelDuration = ascentPlan.durationSec;
+              liftState.memoryIslandPlan = ascentPlan;
+              liftState.memoryIslandLastIndicatorKey = '';
+
+              memoryIslandPhaseRef.current = 'ascending';
+              setMemoryIslandPhase('ascending');
+              const initialMilestone = ascentPlan.milestones[0];
+              setMemoryIslandHud({
+                badge: initialMilestone.badge,
+                headline: initialMilestone.indicatorText.replace(/^▲\s*/, ''),
+                subtitle: initialMilestone.subtitle,
+              });
+              refreshAllLiftIndicators(
+                liftState.activeFloorNum,
+                true,
+                1,
+                initialMilestone.indicatorText,
+                initialMilestone.subtitle,
+              );
+              liftState.memoryIslandLastIndicatorKey = `${initialMilestone.badge}:${initialMilestone.indicatorText}`;
+              syncLiftReactState();
+            }
+          } else if (isCrossingElevatorDoorway) {
+            // Safety anti-pinch: if passenger steps into doorway threshold, reopen immediately
             liftState.doorPhase = 'opening';
             liftState.phase = 'doors_opening';
             liftState.phaseTimer = 0;
@@ -7793,83 +8178,171 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
             }
           }
         } else if (liftState.doorPhase === 'traveling') {
-          // Vertical cabin transit between floors with synchronized character rising/descending
-          liftState.phaseTimer += delta;
-          const safeDuration = Math.max(0.5, liftState.travelDuration);
-          const rawT = Math.min(1, liftState.phaseTimer / safeDuration);
-          const easedT =
-            rawT < 0.5
-              ? 4 * rawT * rawT * rawT
-              : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+          if (liftState.destinationMode === 'memory_island') {
+            const ascentPlan =
+              liftState.memoryIslandPlan ||
+              computeMemoryIslandAscentPlan({
+                startY: liftState.travelStartY,
+                startFloorNum: liftState.activeFloorNum,
+                totalFloors,
+                floorHeight: FLOOR_HEIGHT,
+                reducedMotion,
+              });
+            liftState.memoryIslandPlan = ascentPlan;
+            liftState.phaseTimer += delta;
 
-          const prevCabinY = liftState.cabinY;
-          liftState.cabinY = THREE.MathUtils.lerp(
-            liftState.travelStartY,
-            liftState.travelTargetY,
-            easedT,
-          );
-          const deltaCabinY = liftState.cabinY - prevCabinY;
-          liftCabinGroup.position.y = liftState.cabinY;
+            const frame = evaluateMemoryIslandAscentFrame({
+              elapsedSec: liftState.phaseTimer,
+              plan: ascentPlan,
+              reducedMotion,
+            });
 
-          // Passenger rises or descends with the cabin smoothly (unrestricted inside cabin)
-          explorerGroup.position.y += deltaCabinY;
-
-          // Cabin interior lighting cues during vertical travel
-          cabinLight.intensity = 1.9 + Math.sin(elapsed * 9) * 0.3;
-          cabinStripMat.emissiveIntensity =
-            0.85 + Math.sin(elapsed * 11) * 0.35;
-
-          const passingFloor = sanitizeFloorIndex(
-            Math.round(liftState.cabinY / FLOOR_HEIGHT),
-            totalFloors,
-            0,
-          );
-          if (passingFloor !== liftState.activeFloorNum) {
-            liftState.activeFloorNum = passingFloor;
-            setLiftCabinFloorNumber(passingFloor);
-            refreshAllLiftIndicators(
-              passingFloor,
-              true,
-              liftState.travelTargetY >= liftState.travelStartY ? 1 : -1,
-            );
-          }
-
-          if (rawT >= 1) {
-            // Arrived at destination floor landing!
-            liftState.cabinY = liftState.travelTargetY;
+            liftState.cabinY = frame.cabinY;
             liftCabinGroup.position.y = liftState.cabinY;
-            explorerGroup.position.y = liftState.travelTargetY;
-            liftState.activeFloorNum = sanitizeFloorIndex(
-              liftState.targetFloorNum,
+            explorerGroup.position.set(0, liftState.cabinY, -9.95);
+            explorerGroup.rotation.set(0, 0, 0);
+            velX = 0;
+            velZ = 0;
+
+            cabinLight.intensity = frame.cabinLightIntensity;
+            cabinLight.position.y = 3.95 + frame.cabinLightYOffset;
+            cabinStripMat.emissiveIntensity = frame.stripEmissiveIntensity;
+            liftState.memoryIslandCamOffsetY = frame.cameraYOffset;
+            liftState.memoryIslandCamPullbackZ = frame.cameraZPullback;
+            liftState.memoryIslandCamLookOffsetY = frame.cameraLookYOffset;
+
+            const indicatorKey = `${frame.badge}:${frame.indicatorText}`;
+            if (indicatorKey !== liftState.memoryIslandLastIndicatorKey) {
+              liftState.memoryIslandLastIndicatorKey = indicatorKey;
+              refreshAllLiftIndicators(
+                liftState.activeFloorNum,
+                !frame.completed,
+                1,
+                frame.indicatorText,
+                frame.subtitle,
+              );
+              setMemoryIslandHud({
+                badge: frame.badge,
+                headline: frame.indicatorText.replace(/^▲\s*/, ''),
+                subtitle: frame.subtitle,
+              });
+            }
+
+            const fadeStep = Math.round(frame.fadeOverlayOpacity * 40) / 40;
+            if (fadeStep !== lastMemoryIslandFadeStepRef.current) {
+              lastMemoryIslandFadeStepRef.current = fadeStep;
+              setMemoryIslandFadeOpacity(fadeStep);
+            }
+
+            if (frame.completed && !memoryIslandRedirectTriggeredRef.current) {
+              memoryIslandRedirectTriggeredRef.current = true;
+              memoryIslandPhaseRef.current = 'redirecting';
+              lastMemoryIslandFadeStepRef.current = 1;
+              setMemoryIslandPhase('redirecting');
+              setMemoryIslandFadeOpacity(1);
+              setMemoryIslandHud({
+                badge: 'ISL',
+                headline: 'Memory Island',
+                subtitle: 'Opening Memory Island...',
+              });
+              refreshAllLiftIndicators(
+                liftState.activeFloorNum,
+                false,
+                1,
+                'MEMORY ISLAND',
+                'ARRIVED — OPENING WORLD',
+              );
+              if (memoryIslandRedirectTimerRef.current) {
+                clearTimeout(memoryIslandRedirectTimerRef.current);
+              }
+              memoryIslandRedirectTimerRef.current = setTimeout(
+                () => {
+                  redirectToMemoryIsland(MEMORY_ISLAND_PROJECT_URL);
+                },
+                reducedMotion ? 180 : 420,
+              );
+            }
+          } else {
+            // Vertical cabin transit between floors with synchronized character rising/descending
+            liftState.phaseTimer += delta;
+            const safeDuration = Math.max(0.5, liftState.travelDuration);
+            const rawT = Math.min(1, liftState.phaseTimer / safeDuration);
+            const easedT =
+              rawT < 0.5
+                ? 4 * rawT * rawT * rawT
+                : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+
+            const prevCabinY = liftState.cabinY;
+            liftState.cabinY = THREE.MathUtils.lerp(
+              liftState.travelStartY,
+              liftState.travelTargetY,
+              easedT,
+            );
+            const deltaCabinY = liftState.cabinY - prevCabinY;
+            liftCabinGroup.position.y = liftState.cabinY;
+
+            // Passenger rises or descends with the cabin smoothly (unrestricted inside cabin)
+            explorerGroup.position.y += deltaCabinY;
+
+            // Cabin interior lighting cues during vertical travel
+            cabinLight.intensity = 1.9 + Math.sin(elapsed * 9) * 0.3;
+            cabinLight.position.y = 3.95;
+            cabinStripMat.emissiveIntensity =
+              0.85 + Math.sin(elapsed * 11) * 0.35;
+
+            const passingFloor = sanitizeFloorIndex(
+              Math.round(liftState.cabinY / FLOOR_HEIGHT),
               totalFloors,
               0,
             );
-            cabinLight.intensity = 2.0;
-            cabinStripMat.emissiveIntensity = 0.85;
-            refreshAllLiftIndicators(liftState.activeFloorNum, false, 1);
+            if (passingFloor !== liftState.activeFloorNum) {
+              liftState.activeFloorNum = passingFloor;
+              setLiftCabinFloorNumber(passingFloor);
+              refreshAllLiftIndicators(
+                passingFloor,
+                true,
+                liftState.travelTargetY >= liftState.travelStartY ? 1 : -1,
+              );
+            }
 
-            // Automatically open doors upon arrival at destination floor and align passenger toward hall (+Z)
-            liftState.doorPhase = 'opening';
-            liftState.phase = 'doors_opening';
-            liftState.phaseTimer = 0;
-            viewYawRef.current = 0;
-            authoritativeYaw = 0;
-            viewPitchRef.current = sanitizePitch(authoritativePitch, 0.08);
-            authoritativePitch = viewPitchRef.current;
-            explorerGroup.rotation.set(0, 0, 0);
-            smoothedCamDist = Math.min(1.6, cameraDistanceRef.current);
-            setSelectedLiftFloorOption(null);
-            syncLiftReactState();
+            if (rawT >= 1) {
+              // Arrived at destination floor landing!
+              liftState.cabinY = liftState.travelTargetY;
+              liftCabinGroup.position.y = liftState.cabinY;
+              explorerGroup.position.y = liftState.travelTargetY;
+              liftState.activeFloorNum = sanitizeFloorIndex(
+                liftState.targetFloorNum,
+                totalFloors,
+                0,
+              );
+              cabinLight.intensity = 2.0;
+              cabinLight.position.y = 3.95;
+              cabinStripMat.emissiveIntensity = 0.85;
+              refreshAllLiftIndicators(liftState.activeFloorNum, false, 1);
 
-            const arrivedFloorObj = floorsRef.current.find(
-              (f) => f.floorNumber === liftState.activeFloorNum,
-            );
-            onEmitTipRef.current?.(
-              `arrived-floor-${liftState.activeFloorNum}`,
-              `Arrived at ${arrivedFloorObj?.name || `Floor ${liftState.activeFloorNum + 1}`}`,
-              'Walk out into the gallery corridor to explore.',
-              'important',
-            );
+              // Automatically open doors upon arrival at destination floor and align passenger toward hall (+Z)
+              liftState.doorPhase = 'opening';
+              liftState.phase = 'doors_opening';
+              liftState.phaseTimer = 0;
+              viewYawRef.current = 0;
+              authoritativeYaw = 0;
+              viewPitchRef.current = sanitizePitch(authoritativePitch, 0.08);
+              authoritativePitch = viewPitchRef.current;
+              explorerGroup.rotation.set(0, 0, 0);
+              smoothedCamDist = Math.min(1.6, cameraDistanceRef.current);
+              setSelectedLiftFloorOption(null);
+              syncLiftReactState();
+
+              const arrivedFloorObj = floorsRef.current.find(
+                (f) => f.floorNumber === liftState.activeFloorNum,
+              );
+              onEmitTipRef.current?.(
+                `arrived-floor-${liftState.activeFloorNum}`,
+                `Arrived at ${arrivedFloorObj?.name || `Floor ${liftState.activeFloorNum + 1}`}`,
+                'Walk out into the gallery corridor to explore.',
+                'important',
+              );
+            }
           }
         } else if (isCabinAtActiveFloor) {
           liftState.activeFloorNum = activeFloorNum;
@@ -7977,9 +8450,11 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         }
 
         // B. Authoritative Yaw, Clamped Pitch & Explorer Character Movement
-        // Note: Character movement operates completely independently from elevator door operations!
+        // Note: Character movement operates independently from door open/close,
+        // while locking safely inside the cabin during Memory Island ascent.
         const movementBlocked =
           isAnyModalOpenRef.current ||
+          liftState.destinationMode === 'memory_island' ||
           (tutorialActiveRef.current &&
             tutorialTargetRef.current !== 'movement_controls');
 
@@ -9042,8 +9517,29 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           const vis = resolveCharacterVisibility({ cameraOwner: 'lift_travel' });
           charBodyGroup.visible = vis.bodyVisible;
           charShadow.visible = vis.shadowVisible;
-          camera.position.set(0, liftState.cabinY + 1.65, -10.35);
-          cameraLookTarget.set(0, liftState.cabinY + 1.62, -5.0);
+          if (liftState.destinationMode === 'memory_island') {
+            _camTargetPos.set(
+              0,
+              liftState.cabinY + 1.64 + liftState.memoryIslandCamOffsetY,
+              -10.42 - liftState.memoryIslandCamPullbackZ,
+            );
+            _camTargetLook.set(
+              0,
+              liftState.cabinY + 1.88 + liftState.memoryIslandCamLookOffsetY,
+              -8.65,
+            );
+            if (liftState.doorPhase === 'travel_closing') {
+              const camEase = reducedMotion ? 1 : 1 - Math.exp(-8 * delta);
+              camera.position.lerp(_camTargetPos, camEase);
+              cameraLookTarget.lerp(_camTargetLook, camEase);
+            } else {
+              camera.position.copy(_camTargetPos);
+              cameraLookTarget.copy(_camTargetLook);
+            }
+          } else {
+            camera.position.set(0, liftState.cabinY + 1.65, -10.35);
+            cameraLookTarget.set(0, liftState.cabinY + 1.62, -5.0);
+          }
         } else if (currentCameraOwner === 'scripted_gsap') {
           const vis = resolveCharacterVisibility({ cameraOwner: 'scripted_gsap' });
           charBodyGroup.visible = vis.bodyVisible;
@@ -9532,6 +10028,11 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       resumeRenderLoopRef.current = null;
       rebuildSceneRef.current = null;
       updateMemoriesInPlaceRef.current = null;
+      startMemoryIslandDepartureRef.current = null;
+      if (memoryIslandRedirectTimerRef.current) {
+        clearTimeout(memoryIslandRedirectTimerRef.current);
+        memoryIslandRedirectTimerRef.current = null;
+      }
       dynamicWorldGeneration += 1;
       cancelActiveCameraTransition();
       gsap.killTweensOf(kineticSculpture.rotation);
@@ -10332,58 +10833,119 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         !activeRoomId &&
         (isInsideCabin ||
           liftPhase === 'traveling' ||
-          liftPhase === 'travel_closing') && (
+          liftPhase === 'travel_closing' ||
+          memoryIslandPhase !== 'idle') && (
           <div
             role="dialog"
-            aria-label="Elevator Cabin Floor Selection Panel"
-            className="fixed inset-y-0 right-4 sm:right-8 z-30 flex items-center pointer-events-none"
+            aria-label="Elevator Cabin Control Panel"
+            data-ui-interactive="true"
+            className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:inset-y-0 sm:right-8 z-30 flex items-end sm:items-center justify-center pointer-events-none"
           >
-            <div className="pointer-events-auto w-72 sm:w-80 bg-[#27231F]/96 text-[#FFFCF6] border-2 border-[#C9A66B] rounded-3xl p-4 sm:p-5 shadow-2xl space-y-3.5">
+            <div className="pointer-events-auto w-full max-w-sm sm:w-80 bg-[#27231F]/96 text-[#FFFCF6] border-2 border-[#C9A66B] rounded-3xl p-4 sm:p-5 shadow-2xl space-y-3.5">
               {/* Cabin Digital Floor Indicator Header */}
               <div className="flex items-center justify-between border-b border-[#493629] pb-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-[#1E1610] border border-[#C9A66B] text-[#FFE2B5] font-mono-tabular font-bold text-sm flex items-center justify-center">
-                    F{liftCabinFloorNumber + 1}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#1E1610] border border-[#C9A66B] text-[#FFE2B5] font-mono-tabular font-bold text-sm flex items-center justify-center shrink-0">
+                    {memoryIslandPhase !== 'idle'
+                      ? memoryIslandHud.badge
+                      : `F${liftCabinFloorNumber + 1}`}
                   </div>
-                  <div>
-                    <span className="text-[10px] font-mono-tabular uppercase tracking-widest text-[#C9A66B] block">
-                      {liftPhase === 'traveling'
-                        ? 'Cabin In Transit'
-                        : liftPhase === 'travel_closing'
-                          ? 'Doors Closing'
-                          : 'Cabin Floor Panel'}
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-mono-tabular uppercase tracking-widest text-[#C9A66B] block truncate">
+                      {memoryIslandPhase === 'closing_doors'
+                        ? 'Doors Closing'
+                        : memoryIslandPhase === 'ascending'
+                          ? 'Ascending Upward'
+                          : memoryIslandPhase === 'redirecting'
+                            ? 'Arriving'
+                            : liftPhase === 'traveling'
+                              ? 'Cabin In Transit'
+                              : liftPhase === 'travel_closing'
+                                ? 'Doors Closing'
+                                : 'Cabin Floor Panel'}
                     </span>
-                    <h3 className="font-serif-display text-lg font-semibold text-[#FFFCF6] leading-tight">
-                      {liftPhase === 'traveling'
-                        ? `Travelling to Floor ${liftTargetFloorNumber + 1}`
-                        : liftPhase === 'travel_closing'
-                          ? 'Closing Doors...'
-                          : 'Select a Floor'}
+                    <h3 className="font-serif-display text-lg font-semibold text-[#FFFCF6] leading-tight truncate">
+                      {memoryIslandPhase !== 'idle'
+                        ? memoryIslandHud.headline
+                        : liftPhase === 'traveling'
+                          ? `Travelling to Floor ${liftTargetFloorNumber + 1}`
+                          : liftPhase === 'travel_closing'
+                            ? 'Closing Doors...'
+                            : 'Select a Floor'}
                     </h3>
                   </div>
                 </div>
 
-                {liftPhase !== 'traveling' && liftPhase !== 'travel_closing' && (
-                  <button
-                    type="button"
-                    onClick={() => exitLiftImmediatelyRef.current?.()}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#3C2D22] text-[#E9D4B1] hover:text-[#FFFCF6] text-[11px] font-semibold cursor-pointer"
-                  >
-                    Exit Lift
-                  </button>
-                )}
+                {liftPhase !== 'traveling' &&
+                  liftPhase !== 'travel_closing' &&
+                  memoryIslandPhase === 'idle' && (
+                    <button
+                      type="button"
+                      onClick={() => exitLiftImmediatelyRef.current?.()}
+                      className="px-2.5 py-1.5 min-h-[36px] rounded-xl bg-[#3C2D22] text-[#E9D4B1] hover:text-[#FFFCF6] text-[11px] font-semibold cursor-pointer touch-manipulation shrink-0"
+                    >
+                      Exit Lift
+                    </button>
+                  )}
               </div>
 
+              {/* Memory Island Direct Ascent Action (only active & visible inside elevator) */}
+              {(isInsideCabin || memoryIslandPhase !== 'idle') && (
+                <div className="pb-1">
+                  <button
+                    type="button"
+                    disabled={
+                      liftPhase === 'traveling' ||
+                      liftPhase === 'travel_closing' ||
+                      memoryIslandPhase !== 'idle'
+                    }
+                    aria-busy={memoryIslandPhase !== 'idle'}
+                    onClick={() => startMemoryIslandDepartureRef.current?.()}
+                    className={`w-full min-h-[48px] px-4 py-3 rounded-2xl border text-left transition-all duration-200 flex items-center justify-between gap-3 touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE2B5] focus-visible:ring-offset-2 focus-visible:ring-offset-[#27231F] ${
+                      memoryIslandPhase !== 'idle'
+                        ? 'bg-[#C9A66B] border-[#FFE2B5] text-[#1E1610] shadow-lg cursor-default'
+                        : 'bg-gradient-to-r from-[#D6AE6F] via-[#C9A66B] to-[#B68D50] border-[#FFE2B5]/80 text-[#1E1610] hover:brightness-105 active:scale-[0.99] shadow-lg cursor-pointer disabled:opacity-55 disabled:cursor-default'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl bg-[#1E1610]/90 text-[#FFE2B5] flex items-center justify-center shrink-0">
+                        {memoryIslandPhase !== 'idle' ? (
+                          <ArrowUp className="w-4 h-4" />
+                        ) : (
+                          <Compass className="w-4 h-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <span className="font-serif-display text-base font-semibold leading-tight block truncate">
+                          Enter Memory Island
+                        </span>
+                        <span className="text-[11px] text-[#27231F]/85 font-medium block truncate">
+                          {memoryIslandPhase === 'closing_doors'
+                            ? 'Closing elevator doors...'
+                            : memoryIslandPhase === 'ascending'
+                              ? memoryIslandHud.subtitle
+                              : memoryIslandPhase === 'redirecting'
+                                ? 'Opening Memory Island...'
+                                : 'Ascend upward to Memory Island'}
+                        </span>
+                      </div>
+                    </div>
+                    <ArrowUp className="w-4 h-4 shrink-0 text-[#1E1610]" />
+                  </button>
+                </div>
+              )}
+
               {/* Floor Buttons List */}
-              <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
                 {[...floors]
                   .sort((a, b) => b.floorNumber - a.floorNumber)
                   .map((fl) => {
                     const isCurrent = fl.floorNumber === liftCabinFloorNumber;
                     const isSelected =
-                      selectedLiftFloorOption === fl.floorNumber ||
-                      (liftPhase === 'traveling' &&
-                        liftTargetFloorNumber === fl.floorNumber);
+                      memoryIslandPhase === 'idle' &&
+                      (selectedLiftFloorOption === fl.floorNumber ||
+                        (liftPhase === 'traveling' &&
+                          liftTargetFloorNumber === fl.floorNumber));
                     const activeCount = rooms.filter(
                       (r) =>
                         r.floorNumber === fl.floorNumber &&
@@ -10396,12 +10958,13 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
                         type="button"
                         disabled={
                           liftPhase === 'traveling' ||
-                          liftPhase === 'travel_closing'
+                          liftPhase === 'travel_closing' ||
+                          memoryIslandPhase !== 'idle'
                         }
                         onClick={() =>
                           startLiftTravelToFloorRef.current?.(fl.floorNumber)
                         }
-                        className={`w-full px-3.5 py-2.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer disabled:cursor-default ${
+                        className={`w-full px-3.5 py-2.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer touch-manipulation disabled:opacity-60 disabled:cursor-default ${
                           isSelected
                             ? 'bg-[#C9A66B] border-[#FFE2B5] text-[#27231F] shadow-md'
                             : isCurrent
@@ -10460,17 +11023,85 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
 
               <div className="pt-2 border-t border-[#493629] flex items-center justify-between text-[11px] text-[#E9D4B1]/80">
                 <span>
-                  Current: <strong>Floor {liftCabinFloorNumber + 1}</strong>
+                  {memoryIslandPhase !== 'idle' ? (
+                    <>
+                      Destination: <strong>Memory Island</strong>
+                    </>
+                  ) : (
+                    <>
+                      Current: <strong>Floor {liftCabinFloorNumber + 1}</strong>
+                    </>
+                  )}
                 </span>
                 <span>
-                  {liftPhase === 'traveling'
-                    ? 'Transit in progress'
-                    : liftPhase === 'travel_closing'
-                      ? 'Closing doors...'
-                      : 'Click or press 1–9'}
+                  {memoryIslandPhase === 'closing_doors'
+                    ? 'Closing doors...'
+                    : memoryIslandPhase === 'ascending'
+                      ? 'Ascending...'
+                      : memoryIslandPhase === 'redirecting'
+                        ? 'Loading island...'
+                        : liftPhase === 'traveling'
+                          ? 'Transit in progress'
+                          : liftPhase === 'travel_closing'
+                            ? 'Closing doors...'
+                            : 'Click or press 1–9'}
                 </span>
               </div>
             </div>
+          </div>
+        )}
+
+      {/* =====================================================================
+          MEMORY ISLAND ELEVATOR ASCENT & ARRIVAL LOADING TRANSITION OVERLAY
+         ===================================================================== */}
+      {memoryIslandPhase !== 'idle' &&
+        (memoryIslandFadeOpacity > 0 || memoryIslandPhase === 'redirecting') && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-ui-interactive="true"
+            style={{
+              opacity:
+                memoryIslandPhase === 'redirecting'
+                  ? 1
+                  : memoryIslandFadeOpacity,
+            }}
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-[#1E1610] text-[#FFFCF6] transition-opacity duration-200 ${
+              memoryIslandPhase === 'redirecting'
+                ? 'pointer-events-auto'
+                : 'pointer-events-none'
+            }`}
+          >
+            {memoryIslandPhase === 'redirecting' && (
+              <div className="max-w-sm w-full mx-4 rounded-3xl bg-[#27231F] border border-[#C9A66B]/60 px-6 py-7 text-center shadow-2xl space-y-4">
+                <div className="mx-auto w-12 h-12 rounded-2xl bg-[#1E1610] border border-[#C9A66B]/75 flex items-center justify-center text-[#FFE2B5]">
+                  <div
+                    aria-hidden="true"
+                    className="w-5 h-5 rounded-full border-2 border-[#C9A66B]/30 border-t-[#FFE2B5] animate-spin"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[11px] font-mono-tabular uppercase tracking-widest text-[#C9A66B]">
+                    MEMORA Elevator Arrival
+                  </p>
+                  <h2 className="font-serif-display text-2xl font-semibold text-[#FFFCF6]">
+                    Entering Memory Island
+                  </h2>
+                  <p className="text-sm text-[#E9D4B1]/85 leading-relaxed">
+                    Taking you to your Memory Island world now...
+                  </p>
+                </div>
+                <div className="pt-1">
+                  <a
+                    href={MEMORY_ISLAND_PROJECT_URL}
+                    target="_top"
+                    className="inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 rounded-2xl bg-[#C9A66B] text-[#1E1610] font-semibold text-sm hover:brightness-105 transition-all touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE2B5]"
+                  >
+                    Continue to Memory Island
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

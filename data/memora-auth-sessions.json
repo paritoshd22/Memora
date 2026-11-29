@@ -335,6 +335,54 @@
       "isGuest": true,
       "createdAt": "2026-11-27T10:55:52.282Z",
       "updatedAt": "2026-11-27T10:55:52.282Z"
+    },
+    "guest_2cc31a33ca2fa7a8": {
+      "id": "guest_2cc31a33ca2fa7a8",
+      "displayName": "Guest Curator",
+      "email": "guest_2cc31a33ca2fa7a8@guest.memora.local",
+      "isGuest": true,
+      "createdAt": "2026-11-28T18:33:16.849Z",
+      "updatedAt": "2026-11-28T18:33:16.849Z"
+    },
+    "guest_a42e0fd66b8ba497": {
+      "id": "guest_a42e0fd66b8ba497",
+      "displayName": "Guest Curator",
+      "email": "guest_a42e0fd66b8ba497@guest.memora.local",
+      "isGuest": true,
+      "createdAt": "2026-11-28T18:33:16.850Z",
+      "updatedAt": "2026-11-28T18:33:16.850Z"
+    },
+    "guest_fc8612f0ea417b70": {
+      "id": "guest_fc8612f0ea417b70",
+      "displayName": "Guest Curator",
+      "email": "guest_fc8612f0ea417b70@guest.memora.local",
+      "isGuest": true,
+      "createdAt": "2026-11-28T18:33:21.389Z",
+      "updatedAt": "2026-11-28T18:33:21.389Z"
+    },
+    "guest_6fd1e2d782c0c2a9": {
+      "id": "guest_6fd1e2d782c0c2a9",
+      "displayName": "Guest Curator",
+      "email": "guest_6fd1e2d782c0c2a9@guest.memora.local",
+      "isGuest": true,
+      "createdAt": "2026-11-29T13:14:37.511Z",
+      "updatedAt": "2026-11-29T13:14:37.511Z"
+    },
+    "guest_8e2ae274b273589b": {
+      "id": "guest_8e2ae274b273589b",
+      "displayName": "Guest Curator",
+      "email": "guest_8e2ae274b273589b@guest.memora.local",
+      "isGuest": true,
+      "createdAt": "2026-11-29T13:14:37.512Z",
+      "updatedAt": "2026-11-29T13:14:37.512Z"
+    },
+    "guest_0e2d9220c1568b7b": {
+      "id": "guest_0e2d9220c1568b7b",
+      "displayName": "Guest Curator",
+      "email": "guest_0e2d9220c1568b7b@guest.memora.local",
+      "isGuest": true,
+      "createdAt": "2026-11-29T13:14:42.508Z",
+      "updatedAt": "2026-11-29T13:14:42.508Z"
     }
   },
   "sessions": {
@@ -373,6 +421,18 @@
       "userId": "guest_2d4c861f7b8735d6",
       "createdAt": "2026-11-27T10:55:52.282Z",
       "expiresAt": 1798368952282
+    },
+    "df167f98cc48ff901a13a6c17e27fbaedde6dd9f45e879304d6725e984b3cb40": {
+      "tokenHash": "df167f98cc48ff901a13a6c17e27fbaedde6dd9f45e879304d6725e984b3cb40",
+      "userId": "guest_fc8612f0ea417b70",
+      "createdAt": "2026-11-28T18:33:21.390Z",
+      "expiresAt": 1798482801390
+    },
+    "21caf771eb324abbb00069ba23df64e50a0f1bbfea09d749b52ad1c06bdf5ed5": {
+      "tokenHash": "21caf771eb324abbb00069ba23df64e50a0f1bbfea09d749b52ad1c06bdf5ed5",
+      "userId": "guest_0e2d9220c1568b7b",
+      "createdAt": "2026-11-29T13:14:42.509Z",
+      "expiresAt": 1798550082509
     }
   },
   "revokedTokenHashes": [
@@ -411,6 +471,10 @@
     "0f252b836eb5593129dae7686c34fa3b12490c568b2d7de77ba6f56c60e04b45",
     "78289c208c1bfe702762338bcc109c71deb0c242aa0a0d467a46cfa41b015f8b",
     "8120be3cc8f0284d6ebda90c1e619824348852358ef560117f9c285ba9a483e3",
-    "84b4f498d0bffc855a8c059cabf9bbe011c78a634234bb9170ab97d7f5637400"
+    "84b4f498d0bffc855a8c059cabf9bbe011c78a634234bb9170ab97d7f5637400",
+    "7249be23947a12242c730c5a33b572a34329e1ab906d26481b8543e4e322857a",
+    "a6b5cb20e2f946bc53c83909b6a44e8da47dd2a26d8977ab2c89a443911a3fb5",
+    "481ec4b161e71357ae47b25a9a746d6ae0cfc4cf792b5fec20b4589a8a72d70c",
+    "04b89d6b395d1e024bd66a973ba0cb1997ebc3fc7c4a00fe8a0ab939ea611e9c"
   ]
 }
