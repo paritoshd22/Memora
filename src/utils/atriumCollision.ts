@@ -2219,6 +2219,65 @@ export function evaluateRoomDoorProximity(params: {
 }
 
 /**
+ * Doorway-local proximity zone for showing the interactive room-entrance prompt (`[E] Enter ...`).
+ * Shows cleanly when approaching the room doorway from the corridor and hides when stepping away
+ * or standing behind exterior walls.
+ */
+export const ROOM_ENTRANCE_PROMPT_SPEC = {
+  halfWidth: 2.35,
+  maxLz: 3.35,
+  minLz: -1.15,
+} as const;
+
+export function evaluateRoomEntranceProximity(params: {
+  slotIndex: number;
+  playerX: number;
+  playerZ: number;
+}): {
+  inPromptZone: boolean;
+  distanceToDoorway: number;
+  lx: number;
+  lz: number;
+} {
+  const local = worldToPortalLocalXZ(
+    params.slotIndex,
+    sanitizeFiniteNumber(params.playerX, 0),
+    sanitizeFiniteNumber(params.playerZ, 0),
+  );
+  const inPromptZone =
+    Math.abs(local.lx) <= ROOM_ENTRANCE_PROMPT_SPEC.halfWidth &&
+    local.lz >= ROOM_ENTRANCE_PROMPT_SPEC.minLz &&
+    local.lz <= ROOM_ENTRANCE_PROMPT_SPEC.maxLz;
+  const distanceToDoorway = Math.hypot(local.lx, Math.max(0, local.lz));
+  return {
+    inPromptZone,
+    distanceToDoorway,
+    lx: local.lx,
+    lz: local.lz,
+  };
+}
+
+/**
+ * Produces a collider cache key for all 4 room pocket doors that explicitly distinguishes
+ * the closed, sliding, and passable (`>= passableOpenThreshold`) states so cached door
+ * colliders are invalidated on the exact frame a room door becomes passable.
+ */
+export function getRoomDoorColliderCacheKey(
+  roomDoorOpenAmounts: Record<number, number>,
+): string {
+  const encodeSlot = (slotIdx: number): string => {
+    const amt = Math.max(
+      0,
+      Math.min(1, sanitizeFiniteNumber(roomDoorOpenAmounts[slotIdx], 0)),
+    );
+    if (amt >= ROOM_DOOR_SPEC.passableOpenThreshold) return 'open';
+    if (amt <= 0.02) return 'closed';
+    return String(Math.round(amt * 20));
+  };
+  return `${encodeSlot(0)}_${encodeSlot(1)}_${encodeSlot(2)}_${encodeSlot(3)}`;
+}
+
+/**
  * Advances a single room portal door's independent state machine.
  * Handles smooth opening, dwell delay before closing, mid-motion reversal without snapping,
  * anti-pinch threshold reopening, and non-active room locking.

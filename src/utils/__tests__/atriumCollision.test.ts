@@ -35,9 +35,12 @@ import {
   computeResponsiveCameraFov,
   resolveThirdPersonCameraPosition,
   ROOM_DOOR_SPEC,
+  ROOM_ENTRANCE_PROMPT_SPEC,
   RoomDoorState,
   createInitialRoomDoorState,
   evaluateRoomDoorProximity,
+  evaluateRoomEntranceProximity,
+  getRoomDoorColliderCacheKey,
   stepRoomDoorState,
   CameraControllerOwner,
   resolveCameraControllerOwner,
@@ -3654,7 +3657,237 @@ async function runTests() {
     console.log('✓ 32. Twin Side-by-Side Panoramic North Elevators & Five-Floor Directory verified');
   }
 
-  console.log('\nAll 32 Atrium 3D Collision, Architecture, Entry Lighting, Character-Only Doorway Entry, 3D Exhibition Room, Spotify Audio, Elevator, Gemini Category, 3D Asset/GSAP, Room Doors, Stage 00.5 Camera/Visibility, Stage 01 & Stage 01B Visual Standards, Stage 02 AI Curation, Visual Sprint V1, Character Studio, MEMORA Brand, Adaptive Desktop Graphics, Childhood Bedroom, Exterior/Plaza/Lobby & Twin 5-Floor Elevator tests passed!');
+  // 33. Childhood Room Access: Doorway Proximity Prompt, Door Collider Cache Key, Unobstructed Walk-In, Valid Interior Spawn & Exit/Re-Entry
+  {
+    const childhoodRoom = INITIAL_ROOMS.find((r) => r.id === 'childhood');
+    assert.ok(childhoodRoom, 'Childhood Room must exist in INITIAL_ROOMS');
+    assert.equal(childhoodRoom.slotIndex, 0, 'Childhood Room must be mapped to Floor 0 Slot 0');
+    assert.equal(childhoodRoom.status, 'active', 'Childhood Room must be active by default');
+
+    // A. Doorway-local proximity prompt appears on approach and hides cleanly when stepping away or behind wall
+    const nearApproach = evaluateRoomEntranceProximity({ slotIndex: 0, playerX: -7.1, playerZ: -3.6 });
+    assert.equal(nearApproach.inPromptZone, true, 'Prompt must appear when approaching Childhood Room doorway');
+    const atThreshold = evaluateRoomEntranceProximity({ slotIndex: 0, playerX: -8.4, playerZ: -3.6 });
+    assert.equal(atThreshold.inPromptZone, true, 'Prompt must stay active right at Childhood Room doorway');
+    const farCenter = evaluateRoomEntranceProximity({ slotIndex: 0, playerX: 0, playerZ: 0 });
+    assert.equal(farCenter.inPromptZone, false, 'Prompt must hide when player is in center atrium');
+    const steppedAway = evaluateRoomEntranceProximity({
+      slotIndex: 0,
+      playerX: SLOT_CONFIGS[0].x + ROOM_ENTRANCE_PROMPT_SPEC.maxLz + 0.5,
+      playerZ: -3.6,
+    });
+    assert.equal(steppedAway.inPromptZone, false, 'Prompt must hide after moving away from Childhood Room');
+    const behindExteriorWall = evaluateRoomEntranceProximity({ slotIndex: 0, playerX: -10.5, playerZ: -3.6 });
+    assert.equal(behindExteriorWall.inPromptZone, false, 'Prompt must not trigger from behind exterior wall');
+
+    // B. Door collider cache key must distinguish below vs. at/above passableOpenThreshold (0.88)
+    const keyBelow = getRoomDoorColliderCacheKey([0.85, 0, 0, 0]);
+    const keyAbove = getRoomDoorColliderCacheKey([0.89, 0, 0, 0]);
+    const keyClosed = getRoomDoorColliderCacheKey([0.0, 0, 0, 0]);
+    assert.notEqual(
+      keyBelow,
+      keyAbove,
+      'Door collider cache key must invalidate immediately when crossing passableOpenThreshold (0.88)',
+    );
+    assert.ok(keyAbove.startsWith('open_'), `Passable door must encode as open in cache key (got ${keyAbove})`);
+    assert.ok(keyClosed.startsWith('closed_'), `Closed door must encode as closed in cache key (got ${keyClosed})`);
+
+    // C. Full walk-in simulation into Childhood Room (Slot 0) with dynamic door animation & cache-key rebuild
+    let childhoodDoorState: RoomDoorState = createInitialRoomDoorState({
+      roomId: 'childhood',
+      floorNumber: 0,
+      slotIndex: 0,
+      status: 'active',
+      initialOpenAmount: 0,
+    });
+    let latch: DoorwayLatchState | null = null;
+    let px = -4.5;
+    let pz = -3.6;
+    let lastKey = '';
+    const slotStatuses: Record<number, RoomPortalStatus> = {
+      0: 'active',
+      1: 'active',
+      2: 'active',
+      3: 'active',
+    };
+    let colliderSet = buildFloorColliders({
+      floorNumber: 0,
+      includeExteriorAndLobby: true,
+      twinElevators: true,
+      twinDoorOpenAmounts: [0, 0],
+      slotStatuses,
+      roomDoorOpenAmounts: { 0: 0, 1: 0, 2: 0, 3: 0 },
+    });
+    let triggeredSlot: number | null = null;
+
+    for (let frame = 0; frame < 90; frame++) {
+      const dt = 1 / 30;
+      childhoodDoorState = stepRoomDoorState(childhoodDoorState, {
+        playerX: px,
+        playerZ: pz,
+        activeFloorNumber: 0,
+        delta: dt,
+        enabled: true,
+      });
+      const amounts: Record<number, number> = {
+        0: childhoodDoorState.openAmount,
+        1: 0,
+        2: 0,
+        3: 0,
+      };
+      const nextKey = getRoomDoorColliderCacheKey(amounts);
+      if (nextKey !== lastKey) {
+        lastKey = nextKey;
+        colliderSet = buildFloorColliders({
+          floorNumber: 0,
+          includeExteriorAndLobby: true,
+          twinElevators: true,
+          twinDoorOpenAmounts: [0, 0],
+          slotStatuses,
+          roomDoorOpenAmounts: amounts,
+        });
+      }
+      const prevX = px;
+      const prevZ = pz;
+      const step = resolveCharacterMovement({
+        startX: px,
+        startY: 0,
+        startZ: pz,
+        velX: -3.6,
+        velZ: 0,
+        delta: dt,
+        totalFloors: 5,
+        colliderSet,
+      });
+      px = step.x;
+      pz = step.z;
+
+      const doorEval = evaluateRoomDoorwayTransitions({
+        prevX,
+        prevZ,
+        currX: px,
+        currZ: pz,
+        floorNumber: 0,
+        slotStatuses,
+        currentLatch: latch,
+      });
+      latch = doorEval.nextLatch;
+      if (doorEval.triggeredSlotIndex !== null) {
+        triggeredSlot = doorEval.triggeredSlotIndex;
+        break;
+      }
+    }
+    assert.equal(triggeredSlot, 0, 'Walking straight toward Childhood Room door must smoothly open doors and enter Slot 0');
+
+    // D. Interior spawn inside Childhood Room is valid, unobstructed, and clear of South exit prompt & exit trigger
+    const childhoodMemories = INITIAL_MEMORIES.filter((m) => m.roomId === 'childhood');
+    const interiorColliders = buildRoomInteriorColliders(
+      childhoodRoom,
+      childhoodRoom.exhibitionStyle,
+      childhoodMemories,
+    );
+    const spawnResolved = resolveSingleStepPosition(
+      ROOM_INTERIOR_SPEC.spawnX,
+      ROOM_INTERIOR_SPEC.spawnZ,
+      interiorColliders,
+      CHARACTER_COLLIDER_RADIUS,
+    );
+    const spawnDisp = Math.hypot(
+      spawnResolved.x - ROOM_INTERIOR_SPEC.spawnX,
+      spawnResolved.z - ROOM_INTERIOR_SPEC.spawnZ,
+    );
+    assert.ok(
+      spawnDisp < 0.05,
+      `Childhood Room spawn must be unobstructed inside the room (disp=${spawnDisp.toFixed(3)}m)`,
+    );
+    assert.ok(
+      spawnResolved.z < 5.85,
+      `Childhood Room spawn (z=${spawnResolved.z}) must stay clear of South exit prompt zone (z>=5.85)`,
+    );
+    assert.equal(
+      evaluateRoomInteriorExitDoorway({
+        prevX: spawnResolved.x,
+        prevZ: spawnResolved.z,
+        currX: spawnResolved.x,
+        currZ: spawnResolved.z,
+      }),
+      false,
+      'Player must not immediately exit Childhood Room on spawn',
+    );
+
+    // E. Exiting Childhood Room places player cleanly in corridor and allows immediate re-entry
+    let rx = spawnResolved.x;
+    let rz = spawnResolved.z;
+    let exited = false;
+    for (let i = 0; i < 40; i++) {
+      const prevRx = rx;
+      const prevRz = rz;
+      const moved = resolveRoomInteriorMovement({
+        room: childhoodRoom,
+        memories: childhoodMemories,
+        startX: rx,
+        startY: 0,
+        startZ: rz,
+        velX: 0,
+        velZ: 3.4,
+        delta: 1 / 30,
+        cachedColliders: interiorColliders,
+      });
+      rx = moved.x;
+      rz = moved.z;
+      if (
+        evaluateRoomInteriorExitDoorway({
+          prevX: prevRx,
+          prevZ: prevRz,
+          currX: rx,
+          currZ: rz,
+        })
+      ) {
+        exited = true;
+        break;
+      }
+    }
+    assert.equal(exited, true, 'Walking south through Childhood Room exit doorway must return to Atrium');
+
+    const exitPose = getRoomExitCorridorPosition(0, 0);
+    const exitResolved = resolveSingleStepPosition(
+      exitPose.x,
+      exitPose.z,
+      colliderSet,
+      CHARACTER_COLLIDER_RADIUS,
+    );
+    const exitDisp = Math.hypot(exitResolved.x - exitPose.x, exitResolved.z - exitPose.z);
+    assert.ok(
+      exitDisp < 0.05,
+      `Childhood Room corridor exit pose must be unobstructed (disp=${exitDisp.toFixed(3)}m)`,
+    );
+
+    // Stepping back out of doorway latch and re-entering triggers Slot 0 cleanly again
+    const clearedLatch = evaluateRoomDoorwayTransitions({
+      prevX: exitPose.x,
+      prevZ: exitPose.z,
+      currX: -6.2,
+      currZ: -3.6,
+      floorNumber: 0,
+      slotStatuses,
+      currentLatch: { floorNumber: 0, slotIndex: 0 },
+    }).nextLatch;
+    assert.equal(clearedLatch, null, 'Moving into corridor must clear doorway re-entry latch');
+    const reEntryEval = evaluateRoomDoorwayTransitions({
+      prevX: -8.1,
+      prevZ: -3.6,
+      currX: -8.55,
+      currZ: -3.6,
+      floorNumber: 0,
+      slotStatuses,
+      currentLatch: clearedLatch,
+    });
+    assert.equal(reEntryEval.triggeredSlotIndex, 0, 'Re-entering Childhood Room must succeed cleanly');
+
+    console.log('✓ 33. Childhood Room Access (Proximity Prompt, Collider Cache Key, Walk-In, Spawn & Exit/Re-Entry) verified');
+  }
+
+  console.log('\nAll 33 Atrium 3D Collision, Architecture, Entry Lighting, Character-Only Doorway Entry, 3D Exhibition Room, Spotify Audio, Elevator, Gemini Category, 3D Asset/GSAP, Room Doors, Stage 00.5 Camera/Visibility, Stage 01 & Stage 01B Visual Standards, Stage 02 AI Curation, Visual Sprint V1, Character Studio, MEMORA Brand, Adaptive Desktop Graphics, Childhood Bedroom, Exterior/Plaza/Lobby, Twin 5-Floor Elevator & Childhood Room Access tests passed!');
 }
 
 runTests().catch((err) => {

@@ -96,8 +96,10 @@ import {
   computeRoomEntryLightState,
   createInitialRoomDoorState,
   evaluateRoomDoorwayTransitions,
+  evaluateRoomEntranceProximity,
   getFloorSlotPlacementCoords,
   getPerimeterArchitectureSpec,
+  getRoomDoorColliderCacheKey,
   getRoomExitCorridorPosition,
   isCharacterInElevatorApproachZone,
   isCharacterInElevatorCabin,
@@ -1869,19 +1871,41 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
     if (target.kind === 'room_memory' && target.memory) {
       onSelectMemoryRef.current(target.memory);
     } else if (target.kind === 'room_exit') {
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
       onSelectRoomRef.current(null);
     } else if (target.kind === 'active_room' && target.room) {
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
       onSelectRoomRef.current(target.room.id);
     } else if (
       target.kind === 'empty_slot' &&
       target.room &&
       target.slotIndex !== undefined
     ) {
-      onOpenCreateRoomInSlotRef.current(
-        target.room.floorId,
-        target.slotIndex,
-        target.room,
-      );
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      if (target.room.id === 'childhood') {
+        onSelectRoomRef.current(target.room.id);
+      } else {
+        onOpenCreateRoomInSlotRef.current(
+          target.room.floorId,
+          target.slotIndex,
+          target.room,
+        );
+      }
+    } else if (
+      target.kind === 'disabled_room' &&
+      target.room &&
+      target.room.id === 'childhood'
+    ) {
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      onSelectRoomRef.current(target.room.id);
     } else if (target.kind === 'lift') {
       openLiftDoorsAndBoardRef.current?.();
     } else if (target.kind === 'feature_wall') {
@@ -5740,7 +5764,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       liftCabinGroup.visible = visible;
     };
 
-    const syncActiveExhibitionRoom = () => {
+    const syncActiveExhibitionRoom = (): boolean => {
       disposeActiveExhibitionBuilt();
       activeRoomInteractiveTargets = [];
       activeRoomColliderKey = '';
@@ -5749,7 +5773,9 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       const currentActiveRoomId = activeRoomIdRef.current;
       const room = currentActiveRoomId
         ? roomsRef.current.find(
-            (r) => r.id === currentActiveRoomId && r.status === 'active',
+            (r) =>
+              r.id === currentActiveRoomId &&
+              (r.status === 'active' || r.id === 'childhood'),
           )
         : null;
 
@@ -5759,7 +5785,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           atriumPortalsDirty = false;
         }
         setAtriumGroupsVisible(true);
-        return;
+        return false;
       }
 
       const roomMemories = memoriesRef.current.filter(
@@ -5781,12 +5807,14 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         refreshActiveRoomInteractiveTargets(built);
         activeExhibitionBuilt = built;
         activeExhibitionBuiltRef.current = built;
+        return true;
       } catch (buildErr) {
         console.error(
           '[AtriumScene3D] Failed to build exhibition room, restoring Atrium visibility:',
           buildErr,
         );
         setAtriumGroupsVisible(true);
+        return false;
       }
     };
 
@@ -5839,7 +5867,18 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
     rebuildSceneRef.current = () => {
       buildPortalsAndFloors();
       atriumPortalsDirty = false;
-      syncActiveExhibitionRoom();
+      const keepJustEnteredRoom = Boolean(
+        activeRoomIdRef.current &&
+          activeExhibitionBuilt &&
+          activeExhibitionBuilt.roomId === activeRoomIdRef.current &&
+          roomEntranceState.active &&
+          roomEntranceState.elapsed < 0.05,
+      );
+      if (keepJustEnteredRoom) {
+        setAtriumGroupsVisible(false);
+      } else {
+        syncActiveExhibitionRoom();
+      }
       const rebuildFloor = sanitizeFloorIndex(
         Math.round(sanitizeFiniteNumber(explorerGroup.position.y, 0) / FLOOR_HEIGHT),
         Math.max(1, floorsRef.current.length),
@@ -6026,8 +6065,8 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       cancelActiveCameraTransition();
       const enteredRoom = roomsRef.current.find((r) => r.id === enteredRoomId);
       latchedDoorwayRef.current = null;
-      syncActiveExhibitionRoom();
-      if (!enteredRoom) return;
+      const builtOk = syncActiveExhibitionRoom();
+      if (!enteredRoom || !builtOk || !activeExhibitionBuilt) return;
 
       const entryCtx =
         doorwayEntryContextRef.current &&
@@ -6037,9 +6076,25 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       doorwayEntryContextRef.current = null;
 
       const roomFloorY = enteredRoom.floorNumber * FLOOR_HEIGHT;
-      const entryX = entryCtx
+      const rawEntryX = entryCtx
         ? THREE.MathUtils.clamp(entryCtx.lateralOffsetX, -1.05, 1.05)
         : ROOM_INTERIOR_SPEC.spawnX;
+      const entryRoomColliders = buildRoomInteriorColliders(
+        enteredRoom,
+        activeExhibitionBuilt.exhibitionStyle,
+        activeExhibitionBuilt.displayRecords.map((d) => d.placement.memory),
+      );
+      const safeSpawn = resolveSingleStepPosition(
+        rawEntryX,
+        ROOM_INTERIOR_SPEC.spawnZ,
+        entryRoomColliders,
+      );
+      const entryX = THREE.MathUtils.clamp(
+        safeSpawn.x,
+        -(ROOM_INTERIOR_SPEC.halfWidth - 1.0),
+        ROOM_INTERIOR_SPEC.halfWidth - 1.0,
+      );
+      const entryZ = Math.min(5.65, safeSpawn.z);
       const entryYaw = entryCtx
         ? sanitizeYaw(Math.PI + entryCtx.relativeYawOffset, Math.PI)
         : Math.PI;
@@ -6047,11 +6102,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         ? sanitizePitch(entryCtx.preservedPitch, authoritativePitch)
         : sanitizePitch(authoritativePitch, 0.1);
 
-      explorerGroup.position.set(
-        entryX,
-        roomFloorY,
-        ROOM_INTERIOR_SPEC.spawnZ,
-      );
+      explorerGroup.position.set(entryX, roomFloorY, entryZ);
       explorerGroup.rotation.set(0, entryYaw, 0);
       viewYawRef.current = entryYaw;
       authoritativeYaw = entryYaw;
@@ -6069,8 +6120,8 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         exitBedroomInteractionRef.current?.();
       }
 
-      // Preserve walking momentum along the player's viewing direction so movement is never blocked
-      if (entryCtx && entryCtx.preservedSpeed > 0.05) {
+      // Preserve inward walking momentum into the room (never push backward toward the south exit)
+      if (entryCtx && entryCtx.preservedSpeed > 0.05 && Math.cos(entryYaw) < -0.15) {
         velX = Math.sin(entryYaw) * entryCtx.preservedSpeed;
         velZ = Math.cos(entryYaw) * entryCtx.preservedSpeed;
       } else {
@@ -6084,11 +6135,11 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       const lookDirZ = Math.cos(entryYaw) * Math.cos(entryPitch);
       const pivotY = roomFloorY + 1.65;
       if (cameraViewModeRef.current === 'first_person') {
-        camera.position.set(entryX, roomFloorY + 1.66, ROOM_INTERIOR_SPEC.spawnZ);
+        camera.position.set(entryX, roomFloorY + 1.66, entryZ);
         cameraLookTarget.set(
           entryX + lookDirX * 5.5,
           pivotY + 0.1 + lookDirY * 5.5,
-          ROOM_INTERIOR_SPEC.spawnZ + lookDirZ * 5.5,
+          entryZ + lookDirZ * 5.5,
         );
       } else {
         const startDist = Math.min(
@@ -6096,17 +6147,10 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           THREE.MathUtils.clamp(cameraDistanceRef.current, 1.8, 6.4),
         );
         smoothedCamDist = startDist;
-        const entryRoomColliders = buildRoomInteriorColliders(
-          enteredRoom,
-          activeExhibitionBuilt?.exhibitionStyle,
-          activeExhibitionBuilt?.displayRecords.map(
-            (d) => d.placement.memory,
-          ) || [],
-        );
         const entryCam = resolveThirdPersonCameraPosition({
           pivotX: entryX,
           pivotY,
-          pivotZ: ROOM_INTERIOR_SPEC.spawnZ,
+          pivotZ: entryZ,
           floorBaseY: roomFloorY,
           yaw: entryYaw,
           pitch: entryPitch,
@@ -6293,6 +6337,13 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
       const exitedRoom = roomsRef.current.find((r) => r.id === exitedRoomId);
       latchedDoorwayRef.current = null;
       doorwayEntryContextRef.current = null;
+      roomEntranceState = {
+        active: false,
+        roomId: null,
+        elapsed: 0,
+        duration: ROOM_ENTRANCE_TRANSITION_SPEC.durationSec,
+        cameraSpringArmBlend: 1,
+      };
       climbHeightOffsetRef.current = 0;
       clickToMoveTargetRef.current = null;
       walkthroughWaypointsRef.current = [];
@@ -6321,18 +6372,10 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         }
       }
 
-      const exitPose = getRoomExitCorridorPosition(
+      const rawExitPose = getRoomExitCorridorPosition(
         exitedRoom.slotIndex,
         exitedRoom.floorNumber,
       );
-      explorerGroup.position.set(exitPose.x, exitPose.y, exitPose.z);
-      explorerGroup.rotation.set(0, exitPose.rotationY, 0);
-      viewYawRef.current = exitPose.rotationY;
-      authoritativeYaw = exitPose.rotationY;
-      viewPitchRef.current = sanitizePitch(authoritativePitch, 0.16);
-      authoritativePitch = viewPitchRef.current;
-      velX = 0;
-      velZ = 0;
 
       // Immediately resolve and snap camera in the Atrium corridor so it never sweeps through walls on exit
       const exitSlotStatuses: Record<number, RoomPortalStatus> = {
@@ -6361,6 +6404,24 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         doorOpenAmount: 0,
         roomDoorOpenAmounts: exitDoorOpenAmounts,
       });
+      const safeExitXZ = resolveSingleStepPosition(
+        rawExitPose.x,
+        rawExitPose.z,
+        exitFloorColliders,
+      );
+      const exitPose = {
+        ...rawExitPose,
+        x: safeExitXZ.x,
+        z: safeExitXZ.z,
+      };
+      explorerGroup.position.set(exitPose.x, exitPose.y, exitPose.z);
+      explorerGroup.rotation.set(0, exitPose.rotationY, 0);
+      viewYawRef.current = exitPose.rotationY;
+      authoritativeYaw = exitPose.rotationY;
+      viewPitchRef.current = sanitizePitch(authoritativePitch, 0.16);
+      authoritativePitch = viewPitchRef.current;
+      velX = 0;
+      velZ = 0;
       const exitPivotY = exitPose.y + 1.65;
       if (cameraViewModeRef.current === 'first_person') {
         const lookDirX =
@@ -7146,7 +7207,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           return { hitInteractive: true, overFeatureWallBoard };
         }
 
-        // 4. Hovered a Room Portal Archway (Active rooms are entered ONLY by walking the character through the doorway)
+        // 4. Hovered a Room Portal Archway (enter by walking through doorway, pressing [E], or clicking)
         if (hitData.kind === 'room_portal') {
           const room = roomsRef.current.find((r) => r.id === hitData.roomId);
           if (room) {
@@ -7154,7 +7215,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
             const count = memoriesRef.current.filter(
               (m) => m.roomId === room.id,
             ).length;
-            if (room.status === 'empty') {
+            if (room.status === 'empty' && room.id !== 'childhood') {
               renderer.domElement.style.cursor = 'pointer';
               setHoverIfChanged({
                 title: `Empty Slot #${room.slotIndex + 1} (${room.name})`,
@@ -7164,17 +7225,20 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
               });
               return { hitInteractive: true, overFeatureWallBoard };
             }
-            renderer.domElement.style.cursor = 'default';
+            const canEnterDirectly =
+              room.status === 'active' || room.id === 'childhood';
+            renderer.domElement.style.cursor = canEnterDirectly
+              ? 'pointer'
+              : 'default';
             setHoverIfChanged({
               title: room.name,
-              subtitle:
-                room.status === 'disabled'
-                  ? `Disabled (${count} memories preserved)`
-                  : `${count} ${count === 1 ? 'Memory' : 'Memories'} · Walk character through doorway to enter`,
+              subtitle: canEnterDirectly
+                ? `${count} ${count === 1 ? 'Memory' : 'Memories'} · Click, press [E], or walk through doorway to enter`
+                : `Disabled (${count} memories preserved)`,
               x: tooltipX,
               y: tooltipY,
             });
-            return { hitInteractive: false, overFeatureWallBoard };
+            return { hitInteractive: canEnterDirectly, overFeatureWallBoard };
           }
         }
       }
@@ -7527,14 +7591,14 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           if (hitData.kind === 'room_portal') {
             const { roomId, floorId, slotIndex, status } = hitData;
             const room = roomsRef.current.find((r) => r.id === roomId);
+            if (room && (status === 'active' || room.id === 'childhood') && hits[0].distance < 18.5) {
+              releaseScenePointerLock();
+              onSelectRoomRef.current(room.id);
+              return;
+            }
             if (status === 'empty' && room) {
               releaseScenePointerLock();
               onOpenCreateRoomInSlotRef.current(floorId, slotIndex, room);
-              return;
-            }
-            if (status === 'active' && room && hits[0].distance < 9.5) {
-              releaseScenePointerLock();
-              onSelectRoomRef.current(room.id);
               return;
             }
           }
@@ -8669,7 +8733,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         const isLiftOpenKey = isLiftDoorOpenOnFloor;
         const floorKey = activeFloorNum;
         const doorAmtKey = Math.round(doorOpenAmountForCollision * 10);
-        const roomDoorsKey = `${Math.round((roomDoorOpenAmounts[0] || 0) * 10)}_${Math.round((roomDoorOpenAmounts[1] || 0) * 10)}_${Math.round((roomDoorOpenAmounts[2] || 0) * 10)}_${Math.round((roomDoorOpenAmounts[3] || 0) * 10)}`;
+        const roomDoorsKey = getRoomDoorColliderCacheKey(roomDoorOpenAmounts);
 
         if (
           !cachedFloorCollidersRef.current ||
@@ -9199,8 +9263,8 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
                 floorNumber: currentFloorNum,
               };
             } else if (
-              explorerGroup.position.z >= 4.75 &&
-              Math.abs(explorerGroup.position.x) <= 1.85
+              explorerGroup.position.z >= 5.85 &&
+              Math.abs(explorerGroup.position.x) <= 1.65
             ) {
               foundProximity = {
                 kind: 'room_exit',
@@ -9253,20 +9317,23 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
               };
             }
           } else {
-            let minDoorDist = 3.8;
+            let minDoorDist = Infinity;
 
-            // 1. Check room doorways on current floor
+            // 1. Check room doorways on current floor using doorway-local proximity
             portalRecords
               .filter((p) => p.floorNumber === currentFloorNum)
               .forEach((p) => {
-                const d = Math.hypot(
-                  explorerGroup.position.x - p.doorPos.x,
-                  explorerGroup.position.z - p.doorPos.z,
-                );
-                const isNear = d < minDoorDist;
+                const entranceProx = evaluateRoomEntranceProximity({
+                  slotIndex: p.slotIndex,
+                  playerX: explorerGroup.position.x,
+                  playerZ: explorerGroup.position.z,
+                });
 
-                if (isNear) {
-                  minDoorDist = d;
+                if (
+                  entranceProx.inPromptZone &&
+                  entranceProx.distanceToDoorway < minDoorDist
+                ) {
+                  minDoorDist = entranceProx.distanceToDoorway;
                   const room = roomsRef.current.find((r) => r.id === p.roomId);
                   if (room) {
                     const memCount = memoriesRef.current.filter(
@@ -9276,7 +9343,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
                       foundProximity = {
                         kind: 'active_room',
                         title: room.name,
-                        subtitle: `Walk through doorway to enter · ${memCount} ${memCount === 1 ? 'Memory' : 'Memories'}`,
+                        subtitle: `Press E, click, or walk through doorway · ${memCount} ${memCount === 1 ? 'Memory' : 'Memories'}`,
                         room,
                         floorNumber: currentFloorNum,
                         slotIndex: p.slotIndex,
@@ -9284,8 +9351,17 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
                     } else if (room.status === 'empty' && room.id === 'childhood') {
                       foundProximity = {
                         kind: 'empty_slot',
-                        title: 'Childhood Room (Not Activated)',
-                        subtitle: 'Activate Childhood Room to enter',
+                        title: 'Childhood Room',
+                        subtitle: 'Press E or click to enter Childhood Room',
+                        room,
+                        floorNumber: currentFloorNum,
+                        slotIndex: p.slotIndex,
+                      };
+                    } else if (room.status === 'empty') {
+                      foundProximity = {
+                        kind: 'empty_slot',
+                        title: `Empty Slot #${p.slotIndex + 1}`,
+                        subtitle: 'Press E or click to create a room here',
                         room,
                         floorNumber: currentFloorNum,
                         slotIndex: p.slotIndex,
@@ -9293,8 +9369,14 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
                     } else {
                       foundProximity = {
                         kind: 'disabled_room',
-                        title: `${room.name} (Disabled)`,
-                        subtitle: `${memCount} memories preserved · Enable in My Rooms to enter`,
+                        title:
+                          room.id === 'childhood'
+                            ? room.name
+                            : `${room.name} (Disabled)`,
+                        subtitle:
+                          room.id === 'childhood'
+                            ? 'Press E or click to enter Childhood Room'
+                            : `${memCount} memories preserved · Enable in My Rooms to enter`,
                         room,
                         floorNumber: currentFloorNum,
                         slotIndex: p.slotIndex,
@@ -11106,7 +11188,7 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
         )}
 
       {/* =====================================================================
-          IN-ROOM MEMORY INSPECTION, CONTEXTUAL STATION & ATRIUM COMPASS PROMPT
+          PROXIMITY INTERACTION PROMPT (ROOM ENTRANCE / EXIT, EXHIBITS & COMPASS)
          ===================================================================== */}
       {hasEnteredAtrium &&
         !isAnyModalOpen &&
@@ -11120,11 +11202,22 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
           (activeRoomObj &&
             proximityTarget?.kind === 'contextual_station' &&
             proximityTarget.stationId) ||
+          (activeRoomObj && proximityTarget?.kind === 'room_exit') ||
+          (!activeRoomObj &&
+            proximityTarget?.kind === 'active_room' &&
+            proximityTarget.room) ||
+          (!activeRoomObj &&
+            proximityTarget?.kind === 'empty_slot' &&
+            proximityTarget.room) ||
+          (!activeRoomObj &&
+            proximityTarget?.kind === 'disabled_room' &&
+            proximityTarget.room?.id === 'childhood') ||
           (!activeRoomObj &&
             proximityTarget?.kind === 'discovery_compass')) && (
           <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-20 px-4">
             <button
               type="button"
+              data-ui-interactive="true"
               onClick={() => {
                 if (
                   proximityTarget?.kind === 'room_interactive_object' &&
@@ -11141,11 +11234,36 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
                   proximityTarget.stationId
                 ) {
                   handleOpenStationExperience(proximityTarget.stationId);
+                } else if (proximityTarget?.kind === 'room_exit') {
+                  onSelectRoom(null);
+                } else if (
+                  proximityTarget?.kind === 'active_room' &&
+                  proximityTarget.room
+                ) {
+                  onSelectRoom(proximityTarget.room.id);
+                } else if (
+                  proximityTarget?.kind === 'empty_slot' &&
+                  proximityTarget.room
+                ) {
+                  if (proximityTarget.room.id === 'childhood') {
+                    onSelectRoom(proximityTarget.room.id);
+                  } else if (proximityTarget.slotIndex !== undefined) {
+                    onOpenCreateRoomInSlot(
+                      proximityTarget.room.floorId,
+                      proximityTarget.slotIndex,
+                      proximityTarget.room,
+                    );
+                  }
+                } else if (
+                  proximityTarget?.kind === 'disabled_room' &&
+                  proximityTarget.room?.id === 'childhood'
+                ) {
+                  onSelectRoom(proximityTarget.room.id);
                 } else if (proximityTarget?.kind === 'discovery_compass') {
                   handleCycleAtriumAtmosphereAndDiscover();
                 }
               }}
-              className="pointer-events-auto bg-[#27231F]/94 hover:bg-[#27231F] text-[#FFFCF6] border border-[#C9A66B]/70 rounded-2xl px-3.5 py-2 shadow-xl flex items-center gap-2.5 transition-colors cursor-pointer"
+              className="pointer-events-auto bg-[#27231F]/94 hover:bg-[#27231F] text-[#FFFCF6] border border-[#C9A66B]/70 rounded-2xl px-3.5 py-2 min-h-[44px] shadow-xl flex items-center gap-2.5 transition-colors cursor-pointer"
             >
               <kbd className="w-6 h-6 rounded-lg bg-[#C9A66B] text-[#27231F] font-mono-tabular text-xs font-bold flex items-center justify-center shrink-0">
                 E
@@ -11153,26 +11271,41 @@ const AtriumScene3DComponent: React.FC<AtriumScene3DProps> = ({
               <span className="text-xs font-semibold text-[#FFE2B5]">
                 {proximityTarget.kind === 'room_interactive_object'
                   ? proximityTarget.promptVerb || `Interact with ${proximityTarget.title}`
-                  : proximityTarget.kind === 'discovery_compass'
-                    ? 'Cycle Atmosphere & Discover'
-                    : proximityTarget.kind === 'contextual_station'
-                      ? proximityTarget.stationId === 'bicycle'
-                        ? 'Ride Bicycle Trail'
-                        : `Explore ${proximityTarget.title}`
-                      : 'Inspect memory'}
+                  : proximityTarget.kind === 'active_room'
+                    ? `Enter ${proximityTarget.title}`
+                    : proximityTarget.kind === 'empty_slot'
+                      ? proximityTarget.room?.id === 'childhood'
+                        ? 'Enter Childhood Room'
+                        : `Create ${proximityTarget.title}`
+                      : proximityTarget.kind === 'disabled_room'
+                        ? `Enter ${proximityTarget.title}`
+                        : proximityTarget.kind === 'room_exit'
+                          ? 'Return to Atrium'
+                          : proximityTarget.kind === 'discovery_compass'
+                            ? 'Cycle Atmosphere & Discover'
+                            : proximityTarget.kind === 'contextual_station'
+                              ? proximityTarget.stationId === 'bicycle'
+                                ? 'Ride Bicycle Trail'
+                                : `Explore ${proximityTarget.title}`
+                              : 'Inspect memory'}
               </span>
               <span className="text-xs text-[#E8DED0] border-l border-[#493629] pl-2.5 max-w-[200px] sm:max-w-[280px] truncate">
                 {proximityTarget.kind === 'room_interactive_object'
                   ? proximityTarget.title
-                  : proximityTarget.kind === 'discovery_compass'
-                    ? atriumLightingMood === 'golden_hour'
-                      ? 'Golden Hour Salon'
-                      : atriumLightingMood === 'daylight_salon'
-                        ? 'Daylight Salon'
-                        : 'Evening Nocturne'
-                    : proximityTarget.kind === 'contextual_station'
-                      ? proximityTarget.subtitle
-                      : proximityTarget.memory?.title}
+                  : proximityTarget.kind === 'active_room' ||
+                      proximityTarget.kind === 'empty_slot' ||
+                      proximityTarget.kind === 'disabled_room' ||
+                      proximityTarget.kind === 'room_exit'
+                    ? proximityTarget.subtitle
+                    : proximityTarget.kind === 'discovery_compass'
+                      ? atriumLightingMood === 'golden_hour'
+                        ? 'Golden Hour Salon'
+                        : atriumLightingMood === 'daylight_salon'
+                          ? 'Daylight Salon'
+                          : 'Evening Nocturne'
+                      : proximityTarget.kind === 'contextual_station'
+                        ? proximityTarget.subtitle
+                        : proximityTarget.memory?.title}
               </span>
             </button>
           </div>
